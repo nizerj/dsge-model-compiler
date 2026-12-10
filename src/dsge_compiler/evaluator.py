@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, NamedTuple
 
 import numpy as np
@@ -1006,3 +1009,61 @@ def preview_irf(
         persistence=persistence,
         values=values,
     )
+
+
+def apply_param_overrides(
+    spec: ModelSpec,
+    overrides: Mapping[str, float] | None,
+) -> ModelSpec:
+    """Return a ModelSpec copy with validated numeric parameter overrides applied."""
+    if not overrides:
+        return spec
+
+    updated = dict(spec.param_values)
+    declared = set(spec.parameters)
+    for name, raw_val in overrides.items():
+        if name not in declared:
+            raise EvaluationError(
+                f"Unknown parameter '{name}'; declared parameters: {spec.parameters}"
+            )
+        try:
+            val = float(raw_val)
+        except (TypeError, ValueError) as exc:
+            raise EvaluationError(f"Invalid numeric value for parameter '{name}': {raw_val!r}") from exc
+        if not math.isfinite(val):
+            raise EvaluationError(f"Parameter '{name}' must be finite, got {val}")
+        updated[name] = val
+
+    return replace(spec, param_values=updated)
+
+
+def format_irf_csv(irf: IRFPreview) -> str:
+    """Serialize an IRFPreview into CSV with columns t,<var1>,...,<varN>."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["t", *irf.variables])
+    for t in range(irf.horizon + 1):
+        row = [t] + [f"{irf.responses[v][t]:.10g}" for v in irf.variables]
+        writer.writerow(row)
+    return buf.getvalue()
+
+
+def format_irf_json(irf: IRFPreview) -> str:
+    """Serialize an IRFPreview into structured JSON for export."""
+    rows = [
+        {"t": t, **{v: irf.responses[v][t] for v in irf.variables}}
+        for t in range(irf.horizon + 1)
+    ]
+    payload = {
+        "shock": irf.shock,
+        "horizon": irf.horizon,
+        "shock_size": irf.shock_size,
+        "persistence": irf.persistence,
+        "is_baseline_preview": irf.is_baseline_preview,
+        "note": irf.note,
+        "variables": list(irf.variables),
+        "periods": list(range(irf.horizon + 1)),
+        "series": irf.responses,
+        "rows": rows,
+    }
+    return json.dumps(payload, indent=2)

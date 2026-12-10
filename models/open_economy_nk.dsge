@@ -1,0 +1,60 @@
+// Small Open Economy New Keynesian (SOE-NK) model (Gali-Monacelli style)
+
+var y pi_h pi i s q y_star u_m u_a;
+varexo e_ystar e_m e_a;
+
+parameters beta sigma alpha_open kappa_open phi_pi phi_y rho_ystar rho_m rho_a sigma_ystar sigma_m sigma_a;
+
+beta = 0.99;
+sigma = 1.0;
+alpha_open = 0.30;
+kappa_open = 0.15;
+phi_pi = 1.5;
+phi_y = 0.125;
+rho_ystar = 0.80;
+rho_m = 0.50;
+rho_a = 0.85;
+sigma_ystar = 0.01;
+sigma_m = 0.0025;
+sigma_a = 0.01;
+
+model;
+    // Open-economy dynamic IS curve
+    y = y(+1) - (1 / sigma) * (i - pi_h(+1) - (1 / beta - 1)) - alpha_open * (y_star(+1) - y_star) + u_a;
+
+    // Domestic New Keynesian Phillips Curve (NKPC)
+    pi_h = beta * pi_h(+1) + kappa_open * y;
+
+    // CPI inflation identity linking domestic inflation and terms of trade
+    pi = pi_h + alpha_open * (s - s(-1));
+
+    // Terms of trade from international risk sharing
+    s = sigma * (y - y_star);
+
+    // Real exchange rate definition
+    q = (1 - alpha_open) * s;
+
+    // CPI-targeting Taylor monetary policy rule
+    i = (1 / beta - 1) + phi_pi * pi + phi_y * y + u_m;
+
+    // Foreign output gap AR(1) process
+    y_star = rho_ystar * y_star(-1) + sigma_ystar * e_ystar;
+
+    // Monetary policy shock AR(1) process
+    u_m = rho_m * u_m(-1) + sigma_m * e_m;
+
+    // Domestic demand shock AR(1) process
+    u_a = rho_a * u_a(-1) + sigma_a * e_a;
+end;
+
+initval;
+    y = 0.0;
+    pi_h = 0.0;
+    pi = 0.0;
+    i = 0.010101010101010166;
+    s = 0.0;
+    q = 0.0;
+    y_star = 0.0;
+    u_m = 0.0;
+    u_a = 0.0;
+end;

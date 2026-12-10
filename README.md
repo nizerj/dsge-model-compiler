@@ -45,14 +45,17 @@ The current repository delivers the compiler front-end, numerical diagnostics, s
 - **Recursive-Descent Parser (`src/dsge_compiler/parser.py`)**: `parse_model(source: str) -> ModelSpec` enforcing operator precedence, right-associative exponentiation, built-in function arity, variable time shifts (`x(+1)`, `x(-1)`, `x(0)`), duplicate declaration checks, undeclared symbol checks, and equation-to-endogenous-variable count matching (`ParseError`).
 - **Numerical Evaluator & Jacobian Checker (`src/dsge_compiler/evaluator.py`)**:
   - `eval_expr` and `evaluate_residuals` for steady-state and dynamic residual evaluation (`lhs - rhs`).
-  - `finite_diff_jacobian` computing central finite-difference blocks `(J_lag, J_curr, J_lead, J_exo)`.
+  - `solve_steady_state` damped Newton-Raphson solver, `finite_diff_jacobian` central finite-difference blocks `(A, B, C, D)` / `(J_lag, J_curr, J_lead, J_exo)`, and `blanchard_kahn_check` generalized-eigenvalue stability diagnostics.
   - `check_steady_state` summarizing residual norms, per-equation residuals, and Jacobian ranks.
-  - `preview_irf` generating a baseline diagnostic impact/AR(1) preview from contemporaneous and lag Jacobians (explicitly labeled as a pre-QZ/Klein baseline preview).
-- **Local Chrome Preview UI (`src/dsge_compiler/server.py`)**: Self-contained `http.server` app (`GET /`, `GET /api/models`, `POST /api/analyze`) rendering an interactive DSL editor, AST equation table, steady-state diagnostics, and SVG IRF preview plots with zero external network or CDN dependencies.
+  - `apply_param_overrides` for live parameter sensitivity re-solving without mutating the DSL source.
+  - `preview_irf` / `generate_ar1_irf` generating a baseline diagnostic impact/AR(1) preview from contemporaneous and lag Jacobians (explicitly labeled as a pre-QZ/Klein baseline preview), plus `format_irf_csv` and `format_irf_json` serializers.
+- **Local Chrome Preview UI (`src/dsge_compiler/server.py`)**: Self-contained `http.server` app (`GET /`, `GET /api/models`, `POST /api/models`, `POST /api/analyze`, `POST /api/incidence`, `POST /api/steady-state`, `POST /api/irf/export`) rendering an interactive DSL editor, model library dropdown with validated "Save As" persistence, live parameter sliders (pick up to 4 parameters with automatic steady-state re-solve and IRF redraw), JSON/CSV IRF export, AST equation table, steady-state & Blanchard-Kahn diagnostics, lead/lag incidence graph, and SVG IRF preview plots with zero external network or CDN dependencies.
 - **Reference Models (`models/`)**:
   - `models/rbc.dsge`: Classic 8-equation Real Business Cycle model with exact analytical steady-state values (`< 1e-10` residual).
   - `models/nk3.dsge`: Classic 3-equation New Keynesian model with dynamic IS, NKPC, Taylor rule, and AR(1) demand, cost-push, and monetary policy shocks around an exact zero-inflation steady state (`< 1e-10` residual).
-- **Test Suite (`tests/`)**: Pytest coverage for lexing, parsing, AST evaluation, analytical Jacobian accuracy, sample models, and live HTTP server endpoints.
+  - `models/open_economy_nk.dsge`: Small Open Economy New Keynesian (SOE-NK) model with domestic/CPI inflation, terms of trade, real exchange rate, CPI-targeting Taylor rule, and foreign/monetary/domestic shocks (`< 1e-10` residual, BK determinate).
+  - `models/fiscal_rbc.dsge`: Nonlinear Real Business Cycle model with AR(1) government spending and distortionary labor income taxation (`< 1e-10` residual, BK determinate).
+- **Test Suite (`tests/`)**: Pytest-compatible coverage for lexing, parsing, AST evaluation, analytical Jacobian accuracy, Newton steady-state convergence across all 4 models, Blanchard-Kahn diagnostics, IRF CSV/JSON export shapes, parameter overrides, and live HTTP server endpoints (including invalid-DSL rejection on `POST /api/models`).
 
 ## Running Tests and the Preview Server
 

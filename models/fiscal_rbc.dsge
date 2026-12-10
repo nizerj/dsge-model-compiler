@@ -1,0 +1,57 @@
+// Real Business Cycle (RBC) model with government spending and distortionary labor taxation
+
+var y c k i n w r g a;
+varexo e_a e_g;
+
+parameters beta alpha delta tau_n g_bar rho_a rho_g sigma_a sigma_g;
+
+beta = 0.99;
+alpha = 0.33;
+delta = 0.025;
+tau_n = 0.20;
+g_bar = 0.20;
+rho_a = 0.95;
+rho_g = 0.85;
+sigma_a = 0.01;
+sigma_g = 0.01;
+
+model;
+    // Consumption Euler equation
+    1 / c = beta * (1 / c(+1)) * (1 + r(+1) - delta);
+
+    // Intratemporal labor supply with distortionary labor income tax
+    c / (1 - n) = (1 - tau_n) * w;
+
+    // Cobb-Douglas production function
+    y = a * k(-1)^alpha * n^(1 - alpha);
+
+    // Capital accumulation law of motion
+    k = (1 - delta) * k(-1) + i;
+
+    // Aggregate resource constraint with government spending
+    y = c + i + g;
+
+    // Marginal product of labor
+    w = (1 - alpha) * y / n;
+
+    // Marginal product of capital
+    r = alpha * y / k(-1);
+
+    // Log TFP AR(1) process
+    log(a) = rho_a * log(a(-1)) + sigma_a * e_a;
+
+    // Log government spending AR(1) process around g_bar
+    log(g / g_bar) = rho_g * log(g(-1) / g_bar) + sigma_g * e_g;
+end;
+
+initval;
+    y = 1.3960537044754122;
+    c = 0.8679308661645371;
+    k = 13.1249135324350021;
+    i = 0.3281228383108751;
+    n = 0.4629857313796035;
+    w = 2.0202695647041975;
+    r = 0.0351010101010102;
+    g = 0.20;
+    a = 1.0;
+end;
