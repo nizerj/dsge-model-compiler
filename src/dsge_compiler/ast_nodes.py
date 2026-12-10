@@ -47,7 +47,7 @@ class BinaryOp:
 
 @dataclass(frozen=True)
 class CallExpr:
-    """Built-in mathematical function call (e.g., exp, log, sqrt)."""
+    """Built-in mathematical function call (e.g., exp, log, sqrt, pow)."""
 
     func: str
     args: tuple[Expr, ...]
@@ -182,3 +182,114 @@ def format_model(spec: ModelSpec) -> str:
         lines.append("end;")
 
     return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class IncidenceMatrix:
+    """Lead/lag incidence matrix (-1, 0, +1) per equation for a DSGE model."""
+
+    variables: tuple[str, ...]
+    exogenous: tuple[str, ...]
+    shifts: tuple[int, ...]
+    lag: tuple[tuple[int, ...], ...]
+    curr: tuple[tuple[int, ...], ...]
+    lead: tuple[tuple[int, ...], ...]
+    exo: tuple[tuple[int, ...], ...]
+    summary: tuple[tuple[int, ...], ...]
+    per_equation: tuple[dict[str, tuple[int, ...]], ...]
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the incidence matrix to a JSON-compatible dictionary."""
+        return {
+            "variables": list(self.variables),
+            "exogenous": list(self.exogenous),
+            "shifts": list(self.shifts),
+            "lag": [list(row) for row in self.lag],
+            "curr": [list(row) for row in self.curr],
+            "lead": [list(row) for row in self.lead],
+            "exo": [list(row) for row in self.exo],
+            "summary": {
+                "-1": list(self.summary[0]),
+                "0": list(self.summary[1]),
+                "+1": list(self.summary[2]),
+            },
+            "equations": [
+                {
+                    "equation": idx,
+                    "lag": [v for j, v in enumerate(self.variables) if self.lag[idx][j]],
+                    "curr": [v for j, v in enumerate(self.variables) if self.curr[idx][j]],
+                    "lead": [v for j, v in enumerate(self.variables) if self.lead[idx][j]],
+                    "exo": [e for k, e in enumerate(self.exogenous) if self.exo[idx][k]],
+                    "by_variable": {v: list(shifts) for v, shifts in eq_map.items()},
+                }
+                for idx, eq_map in enumerate(self.per_equation)
+            ],
+        }
+
+
+def _collect_var_refs(node: Expr, out: set[tuple[str, int]]) -> None:
+    """Recursively collect (name, lead_lag) variable references from an expression AST."""
+    if isinstance(node, VarRef):
+        out.add((node.name, node.lead_lag))
+        return
+    if isinstance(node, UnaryOp):
+        _collect_var_refs(node.operand, out)
+        return
+    if isinstance(node, BinaryOp):
+        _collect_var_refs(node.left, out)
+        _collect_var_refs(node.right, out)
+        return
+    if isinstance(node, CallExpr):
+        for arg in node.args:
+            _collect_var_refs(arg, out)
+        return
+
+
+def extract_incidence_matrix(spec: ModelSpec) -> IncidenceMatrix:
+    """Extract the per-equation (-1, 0, +1) variable lead/lag incidence matrix."""
+    endo_set = set(spec.endogenous)
+    lag_rows: list[tuple[int, ...]] = []
+    curr_rows: list[tuple[int, ...]] = []
+    lead_rows: list[tuple[int, ...]] = []
+    exo_rows: list[tuple[int, ...]] = []
+    per_eq: list[dict[str, tuple[int, ...]]] = []
+
+    for eq in spec.equations:
+        refs: set[tuple[str, int]] = set()
+        _collect_var_refs(eq.lhs, refs)
+        _collect_var_refs(eq.rhs, refs)
+
+        lag_rows.append(tuple(1 if (v, -1) in refs else 0 for v in spec.endogenous))
+        curr_rows.append(tuple(1 if (v, 0) in refs else 0 for v in spec.endogenous))
+        lead_rows.append(tuple(1 if (v, 1) in refs else 0 for v in spec.endogenous))
+        exo_rows.append(tuple(1 if (e, 0) in refs else 0 for e in spec.exogenous))
+
+        by_var: dict[str, list[int]] = {}
+        for name, shift in refs:
+            if name in endo_set:
+                by_var.setdefault(name, []).append(shift)
+        eq_map = {
+            v: tuple(sorted(by_var[v]))
+            for v in spec.endogenous
+            if v in by_var
+        }
+        per_eq.append(eq_map)
+
+    n_var = len(spec.endogenous)
+    summary = (
+        tuple(1 if any(row[j] for row in lag_rows) else 0 for j in range(n_var)),
+        tuple(1 if any(row[j] for row in curr_rows) else 0 for j in range(n_var)),
+        tuple(1 if any(row[j] for row in lead_rows) else 0 for j in range(n_var)),
+    )
+
+    return IncidenceMatrix(
+        variables=spec.endogenous,
+        exogenous=spec.exogenous,
+        shifts=(-1, 0, 1),
+        lag=tuple(lag_rows),
+        curr=tuple(curr_rows),
+        lead=tuple(lead_rows),
+        exo=tuple(exo_rows),
+        summary=summary,
+        per_equation=tuple(per_eq),
+    )

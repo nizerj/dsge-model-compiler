@@ -11,11 +11,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .ast_nodes import format_equation
+import numpy as np
+
+from .ast_nodes import extract_incidence_matrix, format_equation
 from .evaluator import (
     EvaluationError,
+    blanchard_kahn_check,
     check_steady_state,
-    preview_irf,
+    generate_ar1_irf,
+    solve_steady_state,
 )
 from .lexer import LexerError
 from .parser import ParseError, parse_model
@@ -44,15 +48,87 @@ def _load_models(models_dir: Path) -> list[dict[str, str]]:
     return items
 
 
+def _matrix_rank(mat: np.ndarray) -> int:
+    return int(np.linalg.matrix_rank(mat)) if mat.size else 0
+
+
+def _serialize_newton_solution(sol: Any) -> dict[str, Any]:
+    return {
+        "converged": sol.converged,
+        "iterations": sol.iterations,
+        "tol": sol.tol,
+        "max_abs_residual": sol.max_abs_residual,
+        "l2_norm": sol.l2_norm,
+        "values": dict(sol.values),
+        "residuals": [float(r) for r in sol.residuals],
+        "message": sol.message,
+    }
+
+
+def _serialize_blanchard_kahn(bk: Any) -> dict[str, Any]:
+    return {
+        "satisfied": bk.satisfied,
+        "status": bk.status,
+        "n_stable": bk.n_stable,
+        "n_unstable": bk.n_unstable,
+        "n_unstable_finite": bk.n_unstable_finite,
+        "n_infinite": bk.n_infinite,
+        "n_forward": bk.n_forward,
+        "n_predetermined": bk.n_predetermined,
+        "n_static": bk.n_static,
+        "n_dynamic": bk.n_dynamic,
+        "tol": bk.tol,
+        "eigenvalues": [
+            {"real": float(z.real), "imag": float(z.imag), "abs": float(abs(z))}
+            for z in bk.eigenvalues
+        ],
+        "moduli": [float(m) for m in bk.moduli],
+        "message": bk.message,
+    }
+
+
+def _serialize_jacobians_meta(spec: Any, jacs: Any, static_rank: int) -> dict[str, Any]:
+    return {
+        "dimensions": {
+            "n_equations": len(spec.equations),
+            "n_endogenous": len(spec.endogenous),
+            "n_exogenous": len(spec.exogenous),
+            "A": list(jacs.A.shape),
+            "B": list(jacs.B.shape),
+            "C": list(jacs.C.shape),
+            "D": list(jacs.D.shape),
+            "J_lag": list(jacs.J_lag.shape),
+            "J_curr": list(jacs.J_curr.shape),
+            "J_lead": list(jacs.J_lead.shape),
+            "J_exo": list(jacs.J_exo.shape),
+        },
+        "ranks": {
+            "A": _matrix_rank(jacs.A),
+            "B": _matrix_rank(jacs.B),
+            "C": _matrix_rank(jacs.C),
+            "D": _matrix_rank(jacs.D),
+            "static": static_rank,
+        },
+    }
+
+
 def analyze_source(
     source: str,
     shock: str | None = None,
     horizon: int = 24,
     shock_size: float = 0.01,
+    persistence: float = 0.0,
+    use_newton: bool = True,
 ) -> dict[str, Any]:
-    """Parse a DSGE DSL string and return steady-state, Jacobian, and IRF preview data."""
+    """Parse a DSGE DSL string and return incidence, Newton steady-state, Jacobian, BK, and IRF data."""
     spec = parse_model(source)
-    ss_report = check_steady_state(spec)
+    incidence = extract_incidence_matrix(spec)
+
+    newton_sol = solve_steady_state(spec) if use_newton else None
+    eval_values = newton_sol.values if newton_sol is not None else dict(spec.initval)
+    ss_report = check_steady_state(spec, values=eval_values)
+    jacs = ss_report.jacobians
+    bk_report = blanchard_kahn_check(spec, values=eval_values, jacs=jacs)
 
     chosen_shock = shock
     if not chosen_shock and spec.exogenous:
@@ -60,23 +136,44 @@ def analyze_source(
 
     irf_payload: dict[str, Any] | None = None
     if chosen_shock:
-        irf = preview_irf(
+        irf = generate_ar1_irf(
             spec,
             shock_name=chosen_shock,
             horizon=horizon,
             shock_size=shock_size,
+            persistence=persistence,
+            values=eval_values,
+            jacs=jacs,
         )
         irf_payload = {
             "shock": irf.shock,
             "horizon": irf.horizon,
             "shock_size": irf.shock_size,
+            "persistence": irf.persistence,
             "is_baseline_preview": irf.is_baseline_preview,
             "note": irf.note,
             "variables": list(irf.variables),
             "series": irf.responses,
+            "arrays": irf.responses,
         }
 
-    jacs = ss_report.jacobians
+    if newton_sol is None:
+        newton_payload = {
+            "converged": ss_report.passed,
+            "iterations": 0,
+            "tol": ss_report.tol,
+            "max_abs_residual": ss_report.max_abs_residual,
+            "l2_norm": ss_report.l2_norm,
+            "values": dict(eval_values),
+            "residuals": [float(r) for r in ss_report.residuals],
+            "message": "Evaluated directly at initval (Newton solver skipped)",
+        }
+    else:
+        newton_payload = _serialize_newton_solution(newton_sol)
+
+    incidence_dict = incidence.to_dict()
+    jacobians_meta = _serialize_jacobians_meta(spec, jacs, ss_report.static_jacobian_rank)
+
     return {
         "model": {
             "endogenous": list(spec.endogenous),
@@ -84,6 +181,7 @@ def analyze_source(
             "parameters": list(spec.parameters),
             "param_values": dict(spec.param_values),
             "initval": dict(spec.initval),
+            "incidence": incidence_dict,
             "equations": [
                 {
                     "index": d.index,
@@ -95,6 +193,7 @@ def analyze_source(
             ],
             "ast_formatted": [format_equation(eq) for eq in spec.equations],
         },
+        "incidence_matrix": incidence_dict,
         "steady_state": {
             "passed": ss_report.passed,
             "tol": ss_report.tol,
@@ -103,13 +202,15 @@ def analyze_source(
             "residuals": [float(r) for r in ss_report.residuals],
             "curr_jacobian_rank": ss_report.curr_jacobian_rank,
             "static_jacobian_rank": ss_report.static_jacobian_rank,
-            "jacobian_shapes": {
-                "J_lag": list(jacs.J_lag.shape),
-                "J_curr": list(jacs.J_curr.shape),
-                "J_lead": list(jacs.J_lead.shape),
-                "J_exo": list(jacs.J_exo.shape),
-            },
+            "solution": dict(eval_values),
+            "converged": newton_payload["converged"],
+            "iterations": newton_payload["iterations"],
+            "message": newton_payload["message"],
+            "jacobian_shapes": jacobians_meta["dimensions"],
         },
+        "newton_steady_state": newton_payload,
+        "jacobians": jacobians_meta,
+        "blanchard_kahn": _serialize_blanchard_kahn(bk_report),
         "irf": irf_payload,
     }
 
@@ -348,8 +449,11 @@ _INDEX_HTML = """<!DOCTYPE html>
   <section class="right-col">
     <div class="card">
       <h2>
-        <span>Steady-State &amp; Jacobian Diagnostics</span>
-        <span id="ssBadge" class="badge ok">PENDING</span>
+        <span>Steady-State, Jacobian &amp; Blanchard-Kahn Diagnostics</span>
+        <span style="display:flex;gap:6px;align-items:center;">
+          <span id="bkBadge" class="badge ok">BK PENDING</span>
+          <span id="ssBadge" class="badge ok">PENDING</span>
+        </span>
       </h2>
       <div class="metrics" id="metricsGrid"></div>
     </div>
@@ -362,13 +466,14 @@ _INDEX_HTML = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2><span>Parsed AST Equations &amp; Steady-State Residuals</span></h2>
+      <h2><span>Newton Steady-State &amp; Lead/Lag Incidence</span></h2>
+      <div id="ssValuesChips" class="chips"></div>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
               <th>#</th>
-              <th>Source / Canonical AST</th>
+              <th>Source / Canonical AST / Incidence (-1, 0, +1)</th>
               <th>Residual</th>
             </tr>
           </thead>
@@ -397,6 +502,8 @@ const analyzeBtn = document.getElementById("analyzeBtn");
 const sourceEditor = document.getElementById("sourceEditor");
 const errorBox = document.getElementById("errorBox");
 const ssBadge = document.getElementById("ssBadge");
+const bkBadge = document.getElementById("bkBadge");
+const ssValuesChips = document.getElementById("ssValuesChips");
 const metricsGrid = document.getElementById("metricsGrid");
 const eqTableBody = document.getElementById("eqTableBody");
 const irfBanner = document.getElementById("irfBanner");
@@ -423,8 +530,15 @@ function fmtSci(val) {
 
 function renderMetrics(data) {
   const ss = data.steady_state;
+  const nss = data.newton_steady_state;
+  const bk = data.blanchard_kahn;
+  const jacs = data.jacobians;
+
   ssBadge.textContent = ss.passed ? "STEADY STATE OK" : "RESIDUAL ABOVE TOL";
   ssBadge.className = "badge " + (ss.passed ? "ok" : "fail");
+
+  bkBadge.textContent = `BK: ${bk.status.toUpperCase()}`;
+  bkBadge.className = "badge " + (bk.satisfied ? "ok" : "fail");
 
   const m = data.model;
   symbolCounts.textContent =
@@ -432,28 +546,41 @@ function renderMetrics(data) {
 
   const cards = [
     ["Max |Residual|", fmtSci(ss.max_abs_residual)],
-    ["L2 Residual Norm", fmtSci(ss.l2_norm)],
-    ["J_curr Rank", `${ss.curr_jacobian_rank} / ${m.endogenous.length}`],
-    ["Static J Rank", `${ss.static_jacobian_rank} / ${m.endogenous.length}`],
-    ["J_curr Shape", ss.jacobian_shapes.J_curr.join(" x ")],
-    ["J_exo Shape", ss.jacobian_shapes.J_exo.join(" x ")],
+    ["Newton Iters", `${nss.iterations} (${nss.converged ? "ok" : "no"})`],
+    ["BK Stable / Unstable", `${bk.n_stable} / ${bk.n_unstable} (fwd ${bk.n_forward})`],
+    ["A (t+1) Shape", jacs.dimensions.A.join(" x ")],
+    ["B (t) / C (t-1)", `${jacs.dimensions.B.join("x")} / ${jacs.dimensions.C.join("x")}`],
+    ["D (exo) Shape", jacs.dimensions.D.join(" x ")],
   ];
   metricsGrid.innerHTML = cards.map(([k, v]) =>
     `<div class="metric"><div class="k">${k}</div><div class="v">${v}</div></div>`
   ).join("");
+
+  ssValuesChips.innerHTML = m.endogenous.map(v => {
+    const val = nss.values[v];
+    return `<span class="chip">${escapeHtml(v)} = ${Number.isFinite(val) ? val.toFixed(6) : "NaN"}</span>`;
+  }).join("");
 }
 
 function renderEquations(data) {
-  eqTableBody.innerHTML = data.model.equations.map(eq => `
+  const eqInc = (data.incidence_matrix && data.incidence_matrix.equations) || [];
+  eqTableBody.innerHTML = data.model.equations.map(eq => {
+    const inc = eqInc[eq.index] || {};
+    const lagStr = (inc.lag || []).join(", ") || "-";
+    const currStr = (inc.curr || []).join(", ") || "-";
+    const leadStr = (inc.lead || []).join(", ") || "-";
+    return `
     <tr>
       <td>${eq.index + 1}</td>
       <td class="mono">
         <div>${escapeHtml(eq.raw_text)}</div>
         <div style="color:var(--muted);font-size:0.74rem;">AST: ${escapeHtml(eq.formatted)}</div>
+        <div style="color:var(--accent);font-size:0.72rem;">(-1): ${escapeHtml(lagStr)} | (0): ${escapeHtml(currStr)} | (+1): ${escapeHtml(leadStr)}</div>
       </td>
       <td class="mono">${fmtSci(eq.residual)}</td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
 }
 
 function escapeHtml(text) {
@@ -654,50 +781,31 @@ class DSGEHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {self.path}"})
 
-    def do_POST(self) -> None:
-        if self.path != "/api/analyze":
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {self.path}"})
-            return
-
+    def _read_json_payload(self) -> dict[str, Any] | None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length header"})
-            return
+            return None
 
         raw_body = self.rfile.read(length)
         try:
             payload = json.loads(raw_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON payload: {exc}"})
-            return
+            return None
 
         if not isinstance(payload, dict) or not isinstance(payload.get("source"), str):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "Request JSON must include a string 'source' field"},
             )
-            return
+            return None
+        return payload
 
-        source = payload["source"]
-        shock = payload.get("shock")
-        horizon = payload.get("horizon", 24)
-        shock_size = payload.get("shock_size", 0.01)
-
+    def _run_with_model_errors(self, fn: Any) -> None:
         try:
-            horizon_int = int(horizon)
-            shock_size_float = float(shock_size)
-        except (TypeError, ValueError) as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid numeric option: {exc}"})
-            return
-
-        try:
-            result = analyze_source(
-                source=source,
-                shock=shock if isinstance(shock, str) and shock else None,
-                horizon=horizon_int,
-                shock_size=shock_size_float,
-            )
+            result = fn()
         except (LexerError, ParseError) as exc:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -712,8 +820,98 @@ class DSGEHandler(BaseHTTPRequestHandler):
         except EvaluationError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
-
         self._send_json(HTTPStatus.OK, result)
+
+    def do_POST(self) -> None:
+        if self.path not in ("/api/analyze", "/api/incidence", "/api/steady-state"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {self.path}"})
+            return
+
+        payload = self._read_json_payload()
+        if payload is None:
+            return
+        source = payload["source"]
+
+        if self.path == "/api/incidence":
+            def _handle_incidence() -> dict[str, Any]:
+                spec = parse_model(source)
+                return {
+                    "endogenous": list(spec.endogenous),
+                    "exogenous": list(spec.exogenous),
+                    "incidence_matrix": extract_incidence_matrix(spec).to_dict(),
+                }
+
+            self._run_with_model_errors(_handle_incidence)
+            return
+
+        if self.path == "/api/steady-state":
+            initial_guess = payload.get("initial_guess")
+            if initial_guess is not None and not isinstance(initial_guess, dict):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "'initial_guess' must be an object mapping variable names to numbers"},
+                )
+                return
+            try:
+                parsed_guess = (
+                    {str(k): float(v) for k, v in initial_guess.items()}
+                    if initial_guess is not None
+                    else None
+                )
+                tol = float(payload.get("tol", 1e-10))
+                max_iter = int(payload.get("max_iter", 100))
+                damping = float(payload.get("damping", 1.0))
+            except (TypeError, ValueError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid solver option: {exc}"})
+                return
+
+            def _handle_steady_state() -> dict[str, Any]:
+                spec = parse_model(source)
+                sol = solve_steady_state(
+                    spec,
+                    initial_guess=parsed_guess,
+                    tol=tol,
+                    max_iter=max_iter,
+                    damping=damping,
+                )
+                ss_report = check_steady_state(spec, values=sol.values)
+                jacs = ss_report.jacobians
+                bk = blanchard_kahn_check(spec, values=sol.values, jacs=jacs)
+                return {
+                    "newton_steady_state": _serialize_newton_solution(sol),
+                    "jacobians": _serialize_jacobians_meta(
+                        spec, jacs, ss_report.static_jacobian_rank
+                    ),
+                    "blanchard_kahn": _serialize_blanchard_kahn(bk),
+                }
+
+            self._run_with_model_errors(_handle_steady_state)
+            return
+
+        shock = payload.get("shock")
+        horizon = payload.get("horizon", 24)
+        shock_size = payload.get("shock_size", 0.01)
+        persistence = payload.get("persistence", 0.0)
+        use_newton = bool(payload.get("use_newton", True))
+
+        try:
+            horizon_int = int(horizon)
+            shock_size_float = float(shock_size)
+            persistence_float = float(persistence)
+        except (TypeError, ValueError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid numeric option: {exc}"})
+            return
+
+        self._run_with_model_errors(
+            lambda: analyze_source(
+                source=source,
+                shock=shock if isinstance(shock, str) and shock else None,
+                horizon=horizon_int,
+                shock_size=shock_size_float,
+                persistence=persistence_float,
+                use_newton=use_newton,
+            )
+        )
 
 
 def create_server(

@@ -22,6 +22,7 @@ BUILTIN_FUNCTIONS: dict[str, int] = {
     "exp": 1,
     "log": 1,
     "sqrt": 1,
+    "pow": 2,
 }
 
 _CONST_FUNCS: dict[str, Callable[[float], float]] = {
@@ -86,10 +87,27 @@ def _eval_constant_expr(
             except (OverflowError, ValueError, ZeroDivisionError) as exc:
                 raise ParseError(f"Invalid power operation: {exc}", line, column) from exc
     if isinstance(node, CallExpr):
-        arg = _eval_constant_expr(node.args[0], param_values, line, column)
+        args = [
+            _eval_constant_expr(arg, param_values, line, column)
+            for arg in node.args
+        ]
+        if node.func == "pow":
+            base, exponent = args
+            if base == 0.0 and exponent < 0.0:
+                raise ParseError("Zero raised to a negative power in pow()", line, column)
+            if base < 0.0 and not float(exponent).is_integer():
+                raise ParseError(
+                    f"Negative base ({base}) raised to non-integer exponent ({exponent}) in pow()",
+                    line,
+                    column,
+                )
+            try:
+                return float(base**exponent)
+            except (OverflowError, ValueError, ZeroDivisionError) as exc:
+                raise ParseError(f"Domain error in pow(): {exc}", line, column) from exc
         fn = _CONST_FUNCS[node.func]
         try:
-            return float(fn(arg))
+            return float(fn(args[0]))
         except (OverflowError, ValueError) as exc:
             raise ParseError(
                 f"Domain error in {node.func}(): {exc}",

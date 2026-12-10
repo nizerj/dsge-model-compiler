@@ -29,6 +29,8 @@ KEYWORDS: frozenset[str] = frozenset(
     {"var", "varexo", "parameters", "model", "initval", "end"}
 )
 
+BUILTIN_FUNCTIONS: frozenset[str] = frozenset({"exp", "log", "sqrt", "pow"})
+
 _SINGLE_CHAR_TOKENS: dict[str, TokenKind] = {
     "+": TokenKind.PLUS,
     "-": TokenKind.MINUS,
