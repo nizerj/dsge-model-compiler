@@ -1,0 +1,49 @@
+// Classic Real Business Cycle (RBC) model with log consumption and log leisure utility
+
+var y c k i n w r a;
+varexo e_a;
+
+parameters beta alpha delta rho sigma_a;
+
+beta = 0.99;
+alpha = 0.33;
+delta = 0.025;
+rho = 0.95;
+sigma_a = 0.01;
+
+model;
+    // Consumption Euler equation
+    1 / c = beta * (1 / c(+1)) * (1 + r(+1) - delta);
+
+    // Intratemporal labor supply condition (log-leisure utility)
+    c / (1 - n) = w;
+
+    // Cobb-Douglas production function with predetermined capital
+    y = a * k(-1)^alpha * n^(1 - alpha);
+
+    // Capital law of motion
+    k = (1 - delta) * k(-1) + i;
+
+    // Aggregate resource constraint
+    y = c + i;
+
+    // Marginal product of labor
+    w = (1 - alpha) * y / n;
+
+    // Marginal product of capital
+    r = alpha * y / k(-1);
+
+    // Log TFP AR(1) process
+    log(a) = rho * log(a(-1)) + sigma_a * e_a;
+end;
+
+initval;
+    y = 1.4078886468158196;
+    c = 1.0769841713375985;
+    k = 13.236179019128844;
+    i = 0.3309044754782211;
+    n = 0.46691065877870225;
+    w = 2.0202695647041975;
+    r = 0.03510101010101017;
+    a = 1.0;
+end;

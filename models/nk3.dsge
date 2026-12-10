@@ -1,0 +1,47 @@
+// Classic 3-Equation New Keynesian Model (Zero-Inflation Steady State)
+
+var x pi i u_d u_s u_m;
+varexo e_d e_s e_m;
+
+parameters beta sigma kappa phi_pi phi_x rho_d rho_s rho_m sigma_d sigma_s sigma_m;
+
+beta = 0.99;
+sigma = 1.0;
+kappa = 0.1275;
+phi_pi = 1.5;
+phi_x = 0.125;
+rho_d = 0.80;
+rho_s = 0.60;
+rho_m = 0.50;
+sigma_d = 0.01;
+sigma_s = 0.005;
+sigma_m = 0.0025;
+
+model;
+    // Dynamic IS curve
+    x = x(+1) - (1 / sigma) * (i - pi(+1) - (1 / beta - 1)) + u_d;
+
+    // New Keynesian Phillips Curve (NKPC)
+    pi = beta * pi(+1) + kappa * x + u_s;
+
+    // Taylor monetary policy rule
+    i = (1 / beta - 1) + phi_pi * pi + phi_x * x + u_m;
+
+    // AR(1) demand shock process
+    u_d = rho_d * u_d(-1) + sigma_d * e_d;
+
+    // AR(1) cost-push shock process
+    u_s = rho_s * u_s(-1) + sigma_s * e_s;
+
+    // AR(1) monetary policy shock process
+    u_m = rho_m * u_m(-1) + sigma_m * e_m;
+end;
+
+initval;
+    x = 0.0;
+    pi = 0.0;
+    i = 0.010101010101010166;
+    u_d = 0.0;
+    u_s = 0.0;
+    u_m = 0.0;
+end;
