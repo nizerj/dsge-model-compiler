@@ -76,18 +76,3 @@ Useful CLI flags:
 ```bash
 PYTHONPATH=src python3 -m dsge_compiler.server --host 127.0.0.1 --port 8081 --no-browser
 ```
-
-## Remaining C2 Roadmap (8+ Hours)
-
-To evolve this baseline into a full perturbation-based DSGE compiler:
-
-1. **Symbolic Differentiation Engine**: Implement exact AST differentiation (product, quotient, chain, power, and transcendental rules) with common-subexpression elimination and algebraic simplification to produce analytical first-order Jacobians `(J_lag, J_curr, J_lead, J_exo)` and second-order Hessians `(H_xx, H_xe, H_ee)` without finite-difference truncation error.
-2. **Newton & Homotopy Steady-State Solver**: Add damped Newton-Raphson with backtracking line search and homotopy continuation from nearby tractable parameterizations to solve nonlinear steady states directly from arbitrary initial guesses when analytical closed-form steady states are unavailable.
-3. **1st-Order & 2nd-Order Perturbation Solvers**:
-   - Generalized Schur (QZ / Klein) decomposition of the first-order expectational linear pencil, enforcing Blanchard-Kahn saddle-path rank and stability counting (`n_unstable == n_forward`) and returning policy matrices `g_x` and `g_u`.
-   - Second-order perturbation (`g_xx`, `g_uu`, `g_ss` risk-adjustment constant) via Sylvester / Kronecker linear system solves for pruning-safe nonlinear dynamics.
-4. **Stochastic Simulation & IRF Engine**: Implement exact state-space simulation with multivariate Gaussian innovations, theoretical unconditional moments (variances, autocorrelations, cross-correlations via discrete Lyapunov solver), pruned second-order simulations, and generalized impulse response functions (GIRFs).
-
-## Done When Benchmark
-
-The completed C2 system is done when compiled policy functions, theoretical second moments, stochastic simulations, and impulse response functions match reference solutions across **20 classic DSGE models** (RBC variants, New Keynesian models with price/wage stickiness, financial accelerator, open-economy SOE, and fiscal/habit-formation benchmarks) within a tolerance of **`1e-5`**.
